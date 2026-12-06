@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>랜덤 채팅</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Pretendard', -apple-system, sans-serif; }
+        body { background-color: #f0f2f5; display: flex; justify-content: center; align-items: center; height: 100vh; }
+        .chat-container { width: 100%; max-width: 500px; height: 90vh; background: #fff; border-radius: 12px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); display: flex; flex-direction: column; overflow: hidden; }
+        .header { background: #4a69bd; color: white; padding: 16px; text-align: center; font-weight: bold; font-size: 1.1rem; display: flex; justify-content: space-between; align-items: center; }
+        .status-badge { font-size: 0.8rem; background: rgba(255,255,255,0.2); padding: 4px 10px; border-radius: 20px; }
+        .messages { flex: 1; padding: 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; background: #f8f9fa; }
+        .msg { max-width: 75%; padding: 10px 14px; border-radius: 16px; font-size: 0.95rem; line-height: 1.4; word-break: break-word; }
+        .msg.mine { align-self: flex-end; background: #4a69bd; color: white; border-bottom-right-radius: 4px; }
+        .msg.partner { align-self: flex-start; background: #e9ecef; color: #212529; border-bottom-left-radius: 4px; }
+        .msg.system { align-self: center; background: transparent; color: #6c757d; font-size: 0.85rem; text-align: center; margin: 6px 0; }
+        .typing-indicator { padding: 0 16px 8px; font-size: 0.8rem; color: #6c757d; height: 22px; background: #f8f9fa; }
+        .controls { display: flex; padding: 12px; background: #fff; border-top: 1px solid #dee2e6; gap: 8px; }
+        button { padding: 10px 16px; border: none; border-radius: 8px; font-weight: bold; cursor: pointer; transition: 0.2s; }
+        #action-btn { background: #e55039; color: white; white-space: nowrap; }
+        #action-btn.start { background: #38ada9; }
+        #action-btn:disabled { background: #ccc; cursor: not-allowed; }
+        input { flex: 1; padding: 10px 14px; border: 1px solid #ced4da; border-radius: 8px; outline: none; font-size: 0.95rem; }
+        input:focus { border-color: #4a69bd; }
+        input:disabled { background: #e9ecef; }
+        #send-btn { background: #4a69bd; color: white; }
+        #send-btn:disabled { background: #a4b0be; cursor: not-allowed; }
+    </style>
+</head>
+<body>
+
+<div class="chat-container">
+    <div class="header">
+        <span>🎲 익명 랜덤 채팅</span>
+        <span class="status-badge" id="status-text">대기 중</span>
+    </div>
+    <div class="messages" id="messages">
+        <div class="msg system">하단의 [대화 시작] 버튼을 눌러 새로운 상대를 찾아보세요.</div>
+    </div>
+    <div class="typing-indicator" id="typing-indicator"></div>
+    <div class="controls">
+        <button id="action-btn" class="start">대화 시작</button>
+        <input type="text" id="msg-input" placeholder="메시지를 입력하세요..." disabled autocomplete="off">
+        <button id="send-btn" disabled>전송</button>
+    </div>
+</div>
+
+<!-- Socket.io 클라이언트 라이브러리 자동 로드 -->
+<script src="/socket.io/socket.io.js"></script>
+<script>
+    const socket = io();
+
+    const messagesEl = document.getElementById('messages');
+    const statusText = document.getElementById('status-text');
+    const typingIndicator = document.getElementById('typing-indicator');
+    const actionBtn = document.getElementById('action-btn');
+    const msgInput = document.getElementById('msg-input');
+    const sendBtn = document.getElementById('send-btn');
+
+    let isConnected = false;
+    let isWaiting = false;
+    let typingTimeout;
+
+    // 메시지 화면에 추가하는 함수
+    function appendMessage(text, type) {
+        const div = document.createElement('div');
+        div.classList.add('msg', type);
+        div.textContent = text;
+        messagesEl.appendChild(div);
+        messagesEl.scrollTop = messagesEl.scrollHeight;
+    }
+
+    // UI 상태 업데이트
+    function updateUIState(state) {
+        if (state === 'IDLE') {
+            isConnected = false;
+            isWaiting = false;
+            statusText.textContent = '대기 중';
+            actionBtn.textContent = '새 대화 시작';
+            actionBtn.classList.add('start');
+            actionBtn.disabled = false;
+            msgInput.disabled = true;
+            sendBtn.disabled = true;
+            typingIndicator.textContent = '';
+        } else if (state === 'WAITING') {
+            isConnected = false;
+            isWaiting = true;
+            statusText.textContent = '상대 찾는 중...';
+            actionBtn.textContent = '매칭 중...';
+            actionBtn.disabled = true;
+            msgInput.disabled = true;
+            sendBtn.disabled = true;
+        } else if (state === 'CHATTING') {
+            isConnected = true;
+            isWaiting = false;
+            statusText.textContent = '대화 중';
+            actionBtn.textContent = '나가기';
+            actionBtn.classList.remove('start');
+            actionBtn.disabled = false;
+            msgInput.disabled = false;
+            sendBtn.disabled = false;
+            msgInput.focus();
+        }
+    }
+
+    // [대화 시작] 또는 [나가기] 버튼 클릭
+    actionBtn.addEventListener('click', () => {
+        if (!isConnected && !isWaiting) {
+            messagesEl.innerHTML = ''; // 이전 대화 내역 지우기
+            appendMessage('새로운 대화 상대를 찾고 있습니다...', 'system');
+            socket.emit('find_partner');
+            updateUIState('WAITING');
+        } else if (isConnected) {
+            socket.emit('leave_chat');
+            appendMessage('대화를 종료했습니다.', 'system');
+            updateUIState('IDLE');
+        }
+    });
+
+    // 메시지 전송 처리
+    function sendMessage() {
+        const text = msgInput.value.trim();
+        if (text && isConnected) {
+            appendMessage(text, 'mine');
+            socket.emit('send_message', text);
+            socket.emit('typing', false);
+            msgInput.value = '';
+            msgInput.focus();
+        }
+    }
+
+    sendBtn.addEventListener('click', sendMessage);
+    msgInput.addEventListener('keypress', (e) => {
+        if (e.key === 'Enter') sendMessage();
+    });
+
+    // 타이핑 감지 이벤트
+    msgInput.addEventListener('input', () => {
+        if (!isConnected) return;
+        socket.emit('typing', true);
+        clearTimeout(typingTimeout);
+        typingTimeout = setTimeout(() => {
+            socket.emit('typing', false);
+        }, 1000);
+    });
+
+    // --- 소켓 이벤트 수신 ---
+    socket.on('waiting', () => {
+        updateUIState('WAITING');
+    });
+
+    socket.on('matched', () => {
+        appendMessage('상대방과 연결되었습니다! 인사를 건네보세요.', 'system');
+        updateUIState('CHATTING');
+    });
+
+    socket.on('receive_message', (message) => {
+        typingIndicator.textContent = '';
+        appendMessage(message, 'partner');
+    });
+
+    socket.on('partner_typing', (isTyping) => {
+        typingIndicator.textContent = isTyping ? '상대방이 메시지를 입력하고 있습니다...' : '';
+    });
+
+    socket.on('partner_disconnected', () => {
+        appendMessage('상대방이 대화를 나갔습니다.', 'system');
+        updateUIState('IDLE');
+    });
+</script>
+</body>
+</html>
